@@ -2,7 +2,7 @@
 import os
 import pymupdf
 
-from PySide6.QtCore import Qt, QPointF, QThread, QUrl
+from PySide6.QtCore import Qt, QPointF, QThread, QUrl, QTimer
 from PySide6.QtWidgets import (
     QMainWindow,
     QApplication,
@@ -23,7 +23,6 @@ from PySide6.QtWidgets import (
 
 from PySide6.QtPdf import QPdfDocument
 from PySide6.QtPdfWidgets import QPdfView
-
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
 
 from app.services.tts_service import SpeechWorker
@@ -48,6 +47,7 @@ class PDFReader(QMainWindow):
         self.speech_worker = None
         self.speech_audio_path = None
         self.stop_requested = False
+        self.auto_reading = False
 
         # AUDIO PLAYER
         self.audio_output = QAudioOutput(self)
@@ -101,10 +101,7 @@ class PDFReader(QMainWindow):
         self.page_input.setMaximum(1)
         self.page_input.setFixedWidth(65)
 
-        self.page_input.valueChanged.connect(
-            self.go_to_page
-        )
-
+        self.page_input.valueChanged.connect(self.go_to_page)
         toolbar.addWidget(self.page_input)
 
         self.page_count_label = QLabel("/ 0")
@@ -127,14 +124,8 @@ class PDFReader(QMainWindow):
         toolbar.addSpacing(10)
 
         self.search_input = QLineEdit()
-        self.search_input.setPlaceholderText(
-            "Search in PDF..."
-        )
-
-        self.search_input.returnPressed.connect(
-            self.search_pdf
-        )
-
+        self.search_input.setPlaceholderText("Search in PDF...")
+        self.search_input.returnPressed.connect(self.search_pdf)
         toolbar.addWidget(self.search_input)
 
         self.search_button = QPushButton("Search")
@@ -142,40 +133,29 @@ class PDFReader(QMainWindow):
         toolbar.addWidget(self.search_button)
 
         self.copy_button = QPushButton("Copy Page Text")
-        self.copy_button.clicked.connect(
-            self.copy_page_text
-        )
-
+        self.copy_button.clicked.connect(self.copy_page_text)
         toolbar.addWidget(self.copy_button)
 
         main_layout.addLayout(toolbar)
 
         # MAIN CONTENT SPLITTER
-        splitter = QSplitter(
-            Qt.Orientation.Horizontal
-        )
+        splitter = QSplitter(Qt.Orientation.Horizontal)
 
         # SIDEBAR
         sidebar = QWidget()
         sidebar_layout = QVBoxLayout(sidebar)
 
-        sidebar_layout.addWidget(
-            QLabel("Recent Documents")
-        )
+        sidebar_layout.addWidget(QLabel("Recent Documents"))
 
         self.recent_list = QListWidget()
         sidebar_layout.addWidget(self.recent_list)
 
-        sidebar_layout.addWidget(
-            QLabel("Bookmarks")
-        )
+        sidebar_layout.addWidget(QLabel("Bookmarks"))
 
         self.bookmark_list = QListWidget()
         sidebar_layout.addWidget(self.bookmark_list)
 
-        sidebar_layout.addWidget(
-            QLabel("Reading History")
-        )
+        sidebar_layout.addWidget(QLabel("Reading History"))
 
         self.history_list = QListWidget()
         sidebar_layout.addWidget(self.history_list)
@@ -213,71 +193,55 @@ class PDFReader(QMainWindow):
         # -------------------------------------------------
 
         read_aloud_frame = QFrame()
+        read_aloud_layout = QHBoxLayout(read_aloud_frame)
 
-        read_aloud_layout = QHBoxLayout(
-            read_aloud_frame
-        )
-
-        read_aloud_layout.addWidget(
-            QLabel("Read Aloud:")
-        )
+        read_aloud_layout.addWidget(QLabel("Read Aloud:"))
 
         # LANGUAGE SELECTION
         self.language_combo = QComboBox()
+        self.language_combo.addItem("English", "english")
+        self.language_combo.addItem("Hindi", "hindi")
 
-        self.language_combo.addItem(
-            "English", "english"
-        )
+        read_aloud_layout.addWidget(self.language_combo)
 
-        self.language_combo.addItem(
-            "Hindi", "hindi"
-        )
+        # READING SPEED
+        read_aloud_layout.addWidget(QLabel("Speed:"))
 
-        read_aloud_layout.addWidget(
-            self.language_combo
-        )
+        self.speed_combo = QComboBox()
+
+        self.speed_combo.addItem("0.75x", 0.75)
+        self.speed_combo.addItem("1x", 1.0)
+        self.speed_combo.addItem("1.5x", 1.5)
+        self.speed_combo.addItem("2x", 2.0)
+
+        self.speed_combo.setCurrentIndex(1)
+
+        read_aloud_layout.addWidget(self.speed_combo)
 
         # PLAY BUTTON
         self.play_button = QPushButton("Play")
         self.play_button.setEnabled(False)
+        self.play_button.clicked.connect(self.play_read_aloud)
 
-        self.play_button.clicked.connect(
-            self.play_read_aloud
-        )
-
-        read_aloud_layout.addWidget(
-            self.play_button
-        )
+        read_aloud_layout.addWidget(self.play_button)
 
         # PAUSE BUTTON
         self.pause_button = QPushButton("Pause")
         self.pause_button.setEnabled(False)
+        self.pause_button.clicked.connect(self.pause_read_aloud)
 
-        self.pause_button.clicked.connect(
-            self.pause_read_aloud
-        )
-
-        read_aloud_layout.addWidget(
-            self.pause_button
-        )
+        read_aloud_layout.addWidget(self.pause_button)
 
         # STOP BUTTON
         self.stop_button = QPushButton("Stop")
         self.stop_button.setEnabled(False)
+        self.stop_button.clicked.connect(self.stop_read_aloud)
 
-        self.stop_button.clicked.connect(
-            self.stop_read_aloud
-        )
-
-        read_aloud_layout.addWidget(
-            self.stop_button
-        )
+        read_aloud_layout.addWidget(self.stop_button)
 
         read_aloud_layout.addStretch()
 
-        main_layout.addWidget(
-            read_aloud_frame, 0
-        )
+        main_layout.addWidget(read_aloud_frame, 0)
 
         # STATUS BAR
         self.statusBar().showMessage(
@@ -301,10 +265,11 @@ class PDFReader(QMainWindow):
             return
 
         # STOP EXISTING AUDIO
+        self.auto_reading = False
+        self.stop_requested = True
         self.media_player.stop()
 
         self.pdf_path = None
-        self.stop_requested = True
 
         self.play_button.setEnabled(False)
         self.pause_button.setEnabled(False)
@@ -317,12 +282,9 @@ class PDFReader(QMainWindow):
 
         self.page_input.setValue(1)
         self.page_input.setMaximum(1)
-
         self.page_count_label.setText("/ 0")
 
-        self.statusBar().showMessage(
-            "Loading PDF..."
-        )
+        self.statusBar().showMessage("Loading PDF...")
 
         error = self.document.load(file_path)
 
@@ -334,10 +296,7 @@ class PDFReader(QMainWindow):
                 f"Could not load PDF.\nError: {error}"
             )
 
-            self.statusBar().showMessage(
-                "Failed to load PDF"
-            )
-
+            self.statusBar().showMessage("Failed to load PDF")
             return
 
         self.pdf_path = file_path
@@ -362,16 +321,10 @@ class PDFReader(QMainWindow):
 
             total_pages = self.document.pageCount()
 
-            self.page_input.setMaximum(
-                max(1, total_pages)
-            )
-
-            self.page_count_label.setText(
-                f"/ {total_pages}"
-            )
+            self.page_input.setMaximum(max(1, total_pages))
+            self.page_count_label.setText(f"/ {total_pages}")
 
             self.current_page = 0
-
             self.page_input.setValue(1)
 
             self.pdf_view.pageNavigator().jump(
@@ -381,9 +334,7 @@ class PDFReader(QMainWindow):
 
             self.fit_page()
 
-            self.play_button.setEnabled(
-                total_pages > 0
-            )
+            self.play_button.setEnabled(total_pages > 0)
 
             self.statusBar().showMessage(
                 f"PDF loaded successfully - {total_pages} pages"
@@ -407,11 +358,7 @@ class PDFReader(QMainWindow):
         self.current_page = page
 
         self.page_input.blockSignals(True)
-
-        self.page_input.setValue(
-            page + 1
-        )
-
+        self.page_input.setValue(page + 1)
         self.page_input.blockSignals(False)
 
     def previous_page(self):
@@ -505,10 +452,7 @@ class PDFReader(QMainWindow):
 
             pdf = pymupdf.open(self.pdf_path)
 
-            page = pdf.load_page(
-                self.current_page
-            )
-
+            page = pdf.load_page(self.current_page)
             text = page.get_text()
 
             pdf.close()
@@ -562,9 +506,7 @@ class PDFReader(QMainWindow):
                 matches = page.search_for(query)
 
                 if matches:
-                    self.search_results.append(
-                        page_number
-                    )
+                    self.search_results.append(page_number)
 
             pdf.close()
 
@@ -629,8 +571,9 @@ class PDFReader(QMainWindow):
         if self.speech_thread is not None:
             return
 
-        if self.media_player.playbackState() == (
-            QMediaPlayer.PlaybackState.PlayingState
+        if (
+            self.media_player.playbackState()
+            == QMediaPlayer.PlaybackState.PlayingState
         ):
             return
 
@@ -639,34 +582,44 @@ class PDFReader(QMainWindow):
             # EXTRACT CURRENT PAGE TEXT
             pdf = pymupdf.open(self.pdf_path)
 
-            page = pdf.load_page(
-                self.current_page
-            )
-
+            page = pdf.load_page(self.current_page)
             text = page.get_text()
 
             pdf.close()
 
+            # SKIP EMPTY PAGES DURING AUTOMATIC READING
             if not text.strip():
 
-                QMessageBox.information(
-                    self,
-                    "No Text",
-                    "No readable text found on this page."
-                )
+                if self.auto_reading:
+
+                    self.statusBar().showMessage(
+                        f"Page {self.current_page + 1} has no readable text. Skipping..."
+                    )
+
+                    self.schedule_next_page()
+
+                else:
+
+                    QMessageBox.information(
+                        self,
+                        "No Text",
+                        "No readable text found on this page."
+                    )
 
                 return
 
             language = self.language_combo.currentData()
+            speed = self.speed_combo.currentData()
 
             self.stop_requested = False
+            self.auto_reading = True
 
             self.play_button.setEnabled(False)
             self.pause_button.setEnabled(False)
             self.stop_button.setEnabled(True)
 
             self.statusBar().showMessage(
-                "Generating speech..."
+                f"Generating speech for page {self.current_page + 1}..."
             )
 
             # CREATE BACKGROUND THREAD
@@ -674,7 +627,8 @@ class PDFReader(QMainWindow):
 
             self.speech_worker = SpeechWorker(
                 text,
-                language
+                language,
+                speed
             )
 
             self.speech_worker.moveToThread(
@@ -713,6 +667,8 @@ class PDFReader(QMainWindow):
 
         except Exception as error:
 
+            self.auto_reading = False
+
             QMessageBox.critical(
                 self,
                 "Read Aloud Error",
@@ -720,6 +676,47 @@ class PDFReader(QMainWindow):
             )
 
             self.reset_speech_controls()
+
+    # -------------------------------------------------
+    # AUTOMATIC NEXT PAGE
+    # -------------------------------------------------
+
+    def schedule_next_page(self):
+
+        if not self.auto_reading or not self.pdf_path:
+            return
+
+        total_pages = self.document.pageCount()
+        next_page = self.current_page + 1
+
+        if next_page >= total_pages:
+
+            self.auto_reading = False
+            self.reset_speech_controls()
+
+            self.statusBar().showMessage(
+                "Finished reading the entire PDF"
+            )
+
+            return
+
+        # MOVE TO NEXT PAGE
+        self.current_page = next_page
+
+        self.pdf_view.pageNavigator().jump(
+            next_page,
+            QPointF(0, 0)
+        )
+
+        self.statusBar().showMessage(
+            f"Preparing page {next_page + 1}..."
+        )
+
+        # SHORT BREAK BETWEEN PAGES
+        QTimer.singleShot(
+            700,
+            self.play_read_aloud
+        )
 
     # -------------------------------------------------
     # SPEECH GENERATED
@@ -731,6 +728,7 @@ class PDFReader(QMainWindow):
 
         if self.stop_requested:
 
+            self.auto_reading = False
             self.reset_speech_controls()
 
             self.statusBar().showMessage(
@@ -754,7 +752,7 @@ class PDFReader(QMainWindow):
         self.stop_button.setEnabled(True)
 
         self.statusBar().showMessage(
-            "Reading page aloud..."
+            f"Reading page {self.current_page + 1} aloud..."
         )
 
     # -------------------------------------------------
@@ -762,6 +760,8 @@ class PDFReader(QMainWindow):
     # -------------------------------------------------
 
     def on_speech_error(self, message):
+
+        self.auto_reading = False
 
         self.reset_speech_controls()
 
@@ -809,6 +809,7 @@ class PDFReader(QMainWindow):
 
     def stop_read_aloud(self):
 
+        self.auto_reading = False
         self.stop_requested = True
 
         self.media_player.stop()
@@ -857,13 +858,21 @@ class PDFReader(QMainWindow):
 
         if status == QMediaPlayer.MediaStatus.EndOfMedia:
 
-            self.reset_speech_controls()
+            if self.auto_reading and self.pdf_path:
 
-            self.statusBar().showMessage(
-                "Finished reading current page"
-            )
+                self.schedule_next_page()
+
+            else:
+
+                self.reset_speech_controls()
+
+                self.statusBar().showMessage(
+                    "Finished reading current page"
+                )
 
         elif status == QMediaPlayer.MediaStatus.InvalidMedia:
+
+            self.auto_reading = False
 
             self.reset_speech_controls()
 
@@ -894,6 +903,9 @@ class PDFReader(QMainWindow):
     # -------------------------------------------------
 
     def closeEvent(self, event):
+
+        self.auto_reading = False
+        self.stop_requested = True
 
         self.media_player.stop()
 
